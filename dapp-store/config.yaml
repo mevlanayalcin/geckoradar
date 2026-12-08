@@ -1,0 +1,57 @@
+# Solana Mobile dApp Store Publishing Manifest (ready for `npx dapp-store publish`)
+publisher:
+  name: Mevlana Yalcin
+  website: https://radar-api.94-237-97-125.sslip.io
+  email: mevlanayalcin@gmail.com
+  support_email: mevlanayalcin@gmail.com
+
+app:
+  name: GeckoRadar
+  address: ""
+  android_package: com.geckoradar
+  urls:
+    license_url: https://github.com/mevlanayalcin/geckoradar/blob/main/LICENSE
+    copyright_url: https://github.com/mevlanayalcin/geckoradar
+    privacy_policy_url: https://radar-api.94-237-97-125.sslip.io
+    website: https://radar-api.94-237-97-125.sslip.io
+  media:
+    - purpose: icon
+      uri: ./assets/icon-512.png
+
+release:
+  address: ""
+  media:
+    - purpose: icon
+      uri: ./assets/icon-512.png
+    - purpose: banner
+      uri: ./assets/banner-1200x600.png
+    - purpose: screenshot
+      uri: ../docs/screenshots/01-radar-home.png
+    - purpose: screenshot
+      uri: ../docs/screenshots/02-xray-scan.png
+    - purpose: screenshot
+      uri: ../docs/screenshots/03-sentinel-alerts.png
+    - purpose: screenshot
+      uri: ../docs/screenshots/04-seeker-wallet.png
+  files:
+    - purpose: install
+      uri: ../app/build/outputs/apk/release/app-release.apk
+  catalog:
+    en-US:
+      name: GeckoRadar
+      short_description: Pocket Solana Market Radar, Camera Token X-Ray, NFC Tap, Push Sentinel & Home Widget powered by CoinGecko API.
+      long_description: >
+        GeckoRadar is a native Kotlin + Jetpack Compose Android app built specifically for Solana Seeker
+        on the official Seeker Connect SDK. Scan any Solana token QR code or Solana Pay URI with your
+        camera, tap NFC tags or share links from Telegram/X for an instant CoinGecko liquidity and
+        mint/freeze authority X-Ray, arm WorkManager background push alerts across 51M+ tokens, pin a
+        live Home-Screen Widget, unlock Seeker Holder Pro perks with your Seeker Genesis Token (SGT)
+        or $SKR balance, and sign on-chain attestations through Seeker Connect / Mobile Wallet Adapter.
+        Data provided by CoinGecko API.
+      new_in_version: Initial Long Tail Hackathon release (v1.0.0) with CameraX QR X-Ray, WorkManager Push Sentinel, NFC NDEF, Home-Screen Widget, and Seeker Connect SGT/$SKR integration.
+      saga_features: >
+        Seeker Connect + Seed Vault signing, Seeker Genesis Token (SGT) & $SKR Pro tier unlock,
+        Digital Asset Links verified dApp identity, native Home-Screen Widget, NFC NDEF tap-to-scan.
+  android_details:
+    locales:
+      - en-US

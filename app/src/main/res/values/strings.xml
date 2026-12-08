@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">GeckoRadar</string>
+    <string name="widget_name">GeckoRadar Live Market &amp; Seeker Widget</string>
+    <string name="widget_description">Live SOL, $SKR, xStocks &amp; connected Solana wallet USD powered by CoinGecko API.</string>
+</resources>
