@@ -3,7 +3,7 @@
 Native Kotlin + Jetpack Compose Android app built specifically for **Solana Seeker** on the official `kotlin-compose-minimal` **Seeker Connect 0.2.0** template, powered by the **CoinGecko Analyst API** via a dedicated zero-leak server proxy.
 
 - **Installable Signed Release APK (`v1.0.0`):** https://github.com/mevlanayalcin/geckoradar/releases/download/v1.0.0/GeckoRadar-v1.0.0-release.apk
-- **Demo Video (Live Android 13 + Official Solana Mobile Fake Wallet):** *(uploading to Loom — MP4 also attached to Release `v1.0.0`)*
+- **Demo Video (1m 11s HD — Live Android 13 + Official Solana Mobile Fake Wallet):** https://www.loom.com/share/1d9ba63a1369445a89d487154812ffb1 (MP4 also attached to Release `v1.0.0`)
 - **Zero-Leak Backend & Digital Asset Links:** https://radar-api.94-237-97-125.sslip.io · [/.well-known/assetlinks.json](https://radar-api.94-237-97-125.sslip.io/.well-known/assetlinks.json)
 - **Track:** Long Tail: a CoinGecko API Hackathon on Solana — *Seeker Mobile Apps*
 
