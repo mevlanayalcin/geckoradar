@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
+import QRCode from "qrcode";
 import { cgGet, extractMintFromRelationship, nullableNum, num, poolAgeHours } from "./coingecko.js";
 import {
   AAPLX_MINT,
@@ -244,6 +245,8 @@ async function handleRadar() {
   };
 }
 
+const xrayResponseCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
+
 async function handleXRay(rawInput: string) {
   const parsed = parseScanInput(rawInput);
   let mint = parsed.mint;
@@ -265,7 +268,13 @@ async function handleXRay(rawInput: string) {
     };
   }
 
-  const [infoRes, poolsRes, onChain] = await Promise.all([
+  const now = Date.now();
+  const cachedXray = xrayResponseCache.get(mint);
+  if (cachedXray && cachedXray.expiresAt > now) {
+    return { ...cachedXray.data, sourceKind: parsed.sourceKind };
+  }
+
+  const [infoRes, poolsRes, onChainMeta] = await Promise.all([
     cgGet<{
       data?: {
         attributes?: {
@@ -284,8 +293,15 @@ async function handleXRay(rawInput: string) {
       `/onchain/networks/solana/tokens/${mint}/pools?page=1`,
       25_000
     ).catch(() => ({ data: [] as PoolData[] })),
-    inspectSolanaMintOnChain(mint),
+    inspectSolanaMintOnChain(mint, { skipLargestAccounts: true }),
   ]);
+
+  const infoAttr = infoRes?.data?.attributes;
+  const cgTop10 = nullableNum(infoAttr?.holders?.distribution_percentage?.top_10);
+  const onChain =
+    cgTop10 === null
+      ? await inspectSolanaMintOnChain(mint, { skipLargestAccounts: false })
+      : onChainMeta;
 
   const pools = poolsRes?.data || [];
   const topPoolRaw = pools[0];
@@ -323,9 +339,7 @@ async function handleXRay(rawInput: string) {
       }));
   }
 
-  const infoAttr = infoRes?.data?.attributes;
-  const cgTop10 = nullableNum(infoAttr?.holders?.distribution_percentage?.top_10);
-  const top10HolderPct = onChain.top10HolderPct ?? cgTop10;
+  const top10HolderPct = cgTop10 ?? onChain.top10HolderPct;
   const gtScore = nullableNum(infoAttr?.gt_score);
 
   const verdict = scoreTokenXRay({
@@ -341,7 +355,7 @@ async function handleXRay(rawInput: string) {
     change24hPct: topPool?.change24hPct ?? null,
   });
 
-  return {
+  const payload = {
     ok: true,
     updatedAtUtc: new Date().toISOString(),
     attribution: COINGECKO_ATTRIBUTION,
@@ -381,6 +395,8 @@ async function handleXRay(rawInput: string) {
     recentTrades,
     nfcUri: `geckoradar://token/${mint}`,
   };
+  xrayResponseCache.set(mint, { expiresAt: now + 30_000, data: payload });
+  return payload;
 }
 
 async function handleWallet(address: string) {
@@ -528,6 +544,197 @@ async function handleWidget(address: string | null) {
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0B0F14"/><circle cx="32" cy="32" r="22" fill="none" stroke="#14F195" stroke-width="3" stroke-opacity="0.35"/><circle cx="32" cy="32" r="13" fill="none" stroke="#9945FF" stroke-width="3" stroke-opacity="0.65"/><circle cx="32" cy="32" r="5" fill="#14F195"/><path d="M32 32 L48 16" stroke="#14F195" stroke-width="3.5" stroke-linecap="round"/></svg>`;
 
+const APK_RELEASE_URL =
+  "https://github.com/mevlanayalcin/geckoradar/releases/download/v1.0.0/GeckoRadar-v1.0.0-release.apk";
+const LOOM_DEMO_URL = "https://www.loom.com/share/1d9ba63a1369445a89d487154812ffb1";
+const GITHUB_REPO_URL = "https://github.com/mevlanayalcin/geckoradar";
+
+const QR_TARGETS: Record<string, { label: string; sub: string; payload: string }> = {
+  install: {
+    label: "Install APK v1.0.0 on Seeker",
+    sub: "23.9 MB V2-signed · 0 leaked keys",
+    payload: APK_RELEASE_URL,
+  },
+  skr: {
+    label: "Scan $SKR (Seeker Token)",
+    sub: "CameraX QR -> Live X-Ray + Sign",
+    payload: SKR_MINT,
+  },
+  nvdax: {
+    label: "Scan NVDAx (Tokenized Stock)",
+    sub: "xStocks RWA liquidity + 24h chart",
+    payload: NVDAX_MINT,
+  },
+  bonk: {
+    label: "Deep-Link BONK (NFC/URI)",
+    sub: "geckoradar://token/DezXAZ...pPB263",
+    payload: `geckoradar://token/${BONK_MINT}`,
+  },
+};
+
+const qrSvgCache = new Map<string, string>();
+async function getQrSvg(slug: string): Promise<string> {
+  const existing = qrSvgCache.get(slug);
+  if (existing) return existing;
+  const target = QR_TARGETS[slug];
+  if (!target) return "";
+  const svg = await QRCode.toString(target.payload, {
+    type: "svg",
+    margin: 1,
+    width: 176,
+    color: { dark: "#090C10", light: "#FFFFFF" },
+  });
+  qrSvgCache.set(slug, svg);
+  return svg;
+}
+
+async function renderPortalHtml(): Promise<string> {
+  const [qrInstall, qrSkr, qrNvdax, qrBonk] = await Promise.all([
+    getQrSvg("install"),
+    getQrSvg("skr"),
+    getQrSvg("nvdax"),
+    getQrSvg("bonk"),
+  ]);
+  const sha = (process.env.ANDROID_CERT_SHA256 || "").trim();
+  const shortSha = sha ? `${sha.slice(0, 17)}...${sha.slice(-11)}` : "configured";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GeckoRadar — Solana Seeker Native App & Judge Test Portal</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  :root { color-scheme: dark; --bg:#080B10; --card:#101620; --line:#1E2A38; --mint:#14F195; --purple:#9945FF; --text:#E6EDF3; --muted:#8B98A9; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:radial-gradient(circle at top right,#161329 0%,var(--bg) 48%); color:var(--text); line-height:1.5; }
+  .wrap { max-width:980px; margin:0 auto; padding:32px 20px 56px; }
+  .top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; border-bottom:1px solid var(--line); padding-bottom:20px; }
+  .brand { display:flex; align-items:center; gap:12px; }
+  .badge { display:inline-flex; align-items:center; gap:6px; background:#0F241D; border:1px solid #1B543D; color:var(--mint); font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; }
+  h1 { margin:0; font-size:26px; letter-spacing:-0.02em; }
+  .sub { margin:6px 0 0; color:var(--muted); font-size:14px; }
+  .btns { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+  .btn { text-decoration:none; font-weight:600; font-size:13px; padding:10px 15px; border-radius:10px; border:1px solid var(--line); color:var(--text); background:var(--card); }
+  .btn.primary { background:var(--mint); color:#04130C; border-color:var(--mint); }
+  .ticker { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-top:20px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .stat .k { font-size:11px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); }
+  .stat .v { font-size:20px; font-weight:700; margin-top:4px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; margin-top:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .qr-box { background:#fff; border-radius:10px; padding:10px; width:176px; height:176px; margin:10px auto 12px; display:flex; align-items:center; justify-content:center; }
+  .qr-box svg { width:100%; height:100%; display:block; }
+  .qr-title { font-weight:700; font-size:14px; text-align:center; }
+  .qr-sub { font-size:12px; color:var(--muted); text-align:center; margin-top:4px; }
+  .xray-bar { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .xray-bar input { flex:1; min-width:220px; background:#090D13; border:1px solid var(--line); color:var(--text); border-radius:10px; padding:10px 12px; font-family:ui-monospace,monospace; font-size:13px; }
+  .xray-bar button { cursor:pointer; background:var(--purple); color:#fff; border:none; border-radius:10px; padding:10px 16px; font-weight:600; font-size:13px; }
+  .pill { cursor:pointer; background:#161E2B; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:5px 10px; font-size:12px; }
+  pre { background:#090D13; border:1px solid var(--line); border-radius:10px; padding:12px; overflow:auto; font-size:12px; color:#A8F5D0; max-height:260px; }
+  a { color:var(--mint); }
+  h2 { font-size:16px; margin:26px 0 8px; }
+  code { background:#161E2B; padding:2px 6px; border-radius:6px; color:var(--mint); font-size:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand">
+      <img src="/icon.svg" width="42" height="42" alt="GeckoRadar">
+      <div>
+        <h1>GeckoRadar — Solana Seeker Judge Portal</h1>
+        <div class="sub">Native Kotlin + Jetpack Compose · Seeker Connect 0.2.0 · Zero-Leak CoinGecko Analyst Proxy</div>
+      </div>
+    </div>
+    <span class="badge">0 Leaked API Keys · AssetLinks Verified (${shortSha})</span>
+  </div>
+
+  <div class="btns">
+    <a class="btn primary" href="${APK_RELEASE_URL}">Download Signed APK v1.0.0 (23.9 MB)</a>
+    <a class="btn" href="${LOOM_DEMO_URL}" target="_blank" rel="noreferrer">Watch 71s Live Android 13 + Fake Wallet Demo</a>
+    <a class="btn" href="${GITHUB_REPO_URL}" target="_blank" rel="noreferrer">Public GitHub Repo</a>
+    <a class="btn" href="/.well-known/assetlinks.json">/.well-known/assetlinks.json</a>
+  </div>
+
+  <div class="ticker" id="ticker">
+    <div class="stat"><div class="k">SOL / USD (Live)</div><div class="v" id="solVal">Loading...</div></div>
+    <div class="stat"><div class="k">$SKR Seeker Token</div><div class="v" id="skrVal">Loading...</div></div>
+    <div class="stat"><div class="k">NVDAx Tokenized Stock</div><div class="v" id="nvdaxVal">Loading...</div></div>
+    <div class="stat"><div class="k">X-Ray Backend Latency</div><div class="v" id="latVal">Checking...</div></div>
+  </div>
+
+  <h2>Test on a Solana Seeker Phone in 10 Seconds (Scan Off Screen)</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="qr-title">1. Install APK on Seeker</div>
+      <div class="qr-box">${qrInstall}</div>
+      <div class="qr-sub">Scan with phone camera to download <code>GeckoRadar-v1.0.0-release.apk</code></div>
+    </div>
+    <div class="card">
+      <div class="qr-title">2. CameraX QR -> $SKR</div>
+      <div class="qr-box">${qrSkr}</div>
+      <div class="qr-sub">Open GeckoRadar X-Ray -> tap QR Camera -> point here</div>
+    </div>
+    <div class="card">
+      <div class="qr-title">3. CameraX QR -> NVDAx</div>
+      <div class="qr-box">${qrNvdax}</div>
+      <div class="qr-sub">Tokenized stock liquidity, RPC authorities & 24h chart</div>
+    </div>
+    <div class="card">
+      <div class="qr-title">4. Deep-Link / NFC -> BONK</div>
+      <div class="qr-box">${qrBonk}</div>
+      <div class="qr-sub"><code>geckoradar://token/DezXAZ...</code> Android intent URI</div>
+    </div>
+  </div>
+
+  <h2>Live Zero-Leak Token X-Ray Verifier (Same API the APK Calls)</h2>
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+      <button class="pill" onclick="runXray('${SKR_MINT}')">$SKR</button>
+      <button class="pill" onclick="runXray('${NVDAX_MINT}')">NVDAx</button>
+      <button class="pill" onclick="runXray('${BONK_MINT}')">BONK</button>
+      <button class="pill" onclick="runXray('${JUP_MINT}')">JUP</button>
+      <button class="pill" onclick="runXray('${TSLAX_MINT}')">TSLAx</button>
+    </div>
+    <div class="xray-bar">
+      <input id="mintIn" value="${SKR_MINT}" placeholder="Paste Solana mint, symbol, or geckoradar:// URI">
+      <button onclick="runXray(document.getElementById('mintIn').value)">Run Live X-Ray</button>
+    </div>
+    <pre id="xrayOut">Click a token or Run Live X-Ray...</pre>
+  </div>
+
+  <p style="color:var(--muted);font-size:13px;margin-top:24px">${COINGECKO_ATTRIBUTION}. Live API endpoints: <a href="/api/health">/api/health</a> · <a href="/api/radar">/api/radar</a> · <a href="/api/xray?mint=${SKR_MINT}">/api/xray</a> · <a href="/api/widget">/api/widget</a></p>
+</div>
+<script>
+async function loadWidget() {
+  const t0 = performance.now();
+  const r = await fetch('/api/widget');
+  const d = await r.json();
+  document.getElementById('solVal').textContent = '$' + Number(d.solUsd).toFixed(2) + ' (' + (d.sol24hPct >= 0 ? '+' : '') + Number(d.sol24hPct).toFixed(2) + '%)';
+  document.getElementById('skrVal').textContent = '$' + Number(d.skrUsd).toFixed(5);
+  document.getElementById('nvdaxVal').textContent = '$' + Number(d.nvdaxUsd).toFixed(2);
+  document.getElementById('latVal').textContent = Math.round(performance.now() - t0) + ' ms';
+}
+async function runXray(q) {
+  document.getElementById('mintIn').value = q;
+  const out = document.getElementById('xrayOut');
+  out.textContent = 'Querying CoinGecko Analyst API + Solana RPC...';
+  const t0 = performance.now();
+  const r = await fetch('/api/xray?mint=' + encodeURIComponent(q));
+  const d = await r.json();
+  const ms = Math.round(performance.now() - t0);
+  document.getElementById('latVal').textContent = ms + ' ms (X-Ray)';
+  out.textContent = JSON.stringify({ latencyMs: ms, symbol: d.symbol, priceUsd: d.priceUsd, verdict: d.verdict, score: d.score, topPool: d.topPool, security: d.security, reasons: d.reasons }, null, 2);
+}
+loadWidget();
+runXray('${SKR_MINT}');
+</script>
+</body>
+</html>`;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -563,9 +770,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const qrMatch = reqUrl.pathname.match(/^\/qr\/([a-z0-9-]+)\.svg$/);
+    if (qrMatch && QR_TARGETS[qrMatch[1]]) {
+      const svg = await getQrSvg(qrMatch[1]);
+      res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=3600" });
+      res.end(svg);
+      return;
+    }
+
     if (reqUrl.pathname === "/") {
+      const html = await renderPortalHtml();
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GeckoRadar — Solana Seeker Native App Backend</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#090C10;color:#E6EDF3;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.55}code{background:#161B22;padding:2px 6px;border-radius:6px;color:#14F195}a{color:#14F195}.card{background:#11161D;border:1px solid #222B36;border-radius:14px;padding:18px;margin-top:16px}</style></head><body><h1>GeckoRadar — Zero-Leak CoinGecko Backend for Solana Seeker</h1><p>Native Kotlin + Jetpack Compose Android app built on the official <code>kotlin-compose-minimal</code> Seeker Connect template. All CoinGecko Analyst API requests stay strictly server-side here — zero API keys ship in the APK.</p><div class="card"><strong>Live API Endpoints</strong><ul><li><a href="/api/health">/api/health</a></li><li><a href="/api/radar">/api/radar</a> (SOL, $SKR, Trending Pools, New Launches, xStocks RWA)</li><li><a href="/api/xray?mint=${SKR_MINT}">/api/xray?mint=SKR</a> (Camera QR / NFC / Share Sheet Token X-Ray)</li><li><a href="/api/widget">/api/widget</a> (Android Home-Screen Widget Feed)</li><li><a href="/.well-known/assetlinks.json">/.well-known/assetlinks.json</a> (Digital Asset Links for Seeker Connect)</li></ul></div><p style="color:#8B949E;font-size:13px;margin-top:24px">${COINGECKO_ATTRIBUTION}.</p></body></html>`);
+      res.end(html);
       return;
     }
 

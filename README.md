@@ -4,8 +4,16 @@ Native Kotlin + Jetpack Compose Android app built specifically for **Solana Seek
 
 - **Installable Signed Release APK (`v1.0.0`):** https://github.com/mevlanayalcin/geckoradar/releases/download/v1.0.0/GeckoRadar-v1.0.0-release.apk
 - **Demo Video (1m 11s HD — Live Android 13 + Official Solana Mobile Fake Wallet):** https://www.loom.com/share/1d9ba63a1369445a89d487154812ffb1 (MP4 also attached to Release `v1.0.0`)
-- **Zero-Leak Backend & Digital Asset Links:** https://radar-api.94-237-97-125.sslip.io · [/.well-known/assetlinks.json](https://radar-api.94-237-97-125.sslip.io/.well-known/assetlinks.json)
+- **Zero-Leak Backend, Judge QR Portal & Digital Asset Links:** https://radar-api.94-237-97-125.sslip.io · [/.well-known/assetlinks.json](https://radar-api.94-237-97-125.sslip.io/.well-known/assetlinks.json)
 - **Track:** Long Tail: a CoinGecko API Hackathon on Solana — *Seeker Mobile Apps*
+
+## Test on a Solana Seeker Phone in 10 Seconds (Scan Off Screen)
+
+Point your phone camera at QR #1 to install `GeckoRadar-v1.0.0-release.apk`, then open **X-Ray → QR Camera** inside GeckoRadar and scan QR #2–#4 directly off this page (or at https://radar-api.94-237-97-125.sslip.io):
+
+| 1. Install Signed APK (`v1.0.0`) | 2. CameraX QR → `$SKR` | 3. CameraX QR → `NVDAx` (xStock) | 4. Deep-Link / NFC → `BONK` |
+| :---: | :---: | :---: | :---: |
+| ![Install APK QR](docs/qr/install-apk-qr.svg) | ![Scan SKR QR](docs/qr/scan-skr-qr.svg) | ![Scan NVDAx QR](docs/qr/scan-nvdax-qr.svg) | ![Deep-Link BONK QR](docs/qr/deeplink-bonk-qr.svg) |
 
 ## Why This Only Makes Sense on a Phone
 
