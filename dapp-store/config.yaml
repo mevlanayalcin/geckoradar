@@ -12,7 +12,7 @@ app:
   urls:
     license_url: https://github.com/mevlanayalcin/geckoradar/blob/main/LICENSE
     copyright_url: https://github.com/mevlanayalcin/geckoradar
-    privacy_policy_url: https://radar-api.94-237-97-125.sslip.io
+    privacy_policy_url: https://radar-api.94-237-97-125.sslip.io/privacy
     website: https://radar-api.94-237-97-125.sslip.io
   media:
     - purpose: icon
@@ -48,10 +48,10 @@ release:
         live Home-Screen Widget, unlock Seeker Holder Pro perks with your Seeker Genesis Token (SGT)
         or $SKR balance, and sign on-chain attestations through Seeker Connect / Mobile Wallet Adapter.
         Data provided by CoinGecko API.
-      new_in_version: Initial Long Tail Hackathon release (v1.0.0) with CameraX QR X-Ray, WorkManager Push Sentinel, NFC NDEF, Home-Screen Widget, and Seeker Connect SGT/$SKR integration.
+      new_in_version: Release v1.1.0 — Solana Mainnet default with Devnet toggle, verified HTTPS App Links (/token/<mint>), strict SPL Mint & Token-2022 SGT authority checks, WorkManager alert deduplication & Pro cadence, and dedicated privacy policy.
       saga_features: >
-        Seeker Connect + Seed Vault signing, Seeker Genesis Token (SGT) & $SKR Pro tier unlock,
-        Digital Asset Links verified dApp identity, native Home-Screen Widget, NFC NDEF tap-to-scan.
+        Seeker Connect / MWA signing (Seed Vault compatible), verified Seeker Genesis Token (SGT) & $SKR Pro tier unlock,
+        Digital Asset Links verified HTTPS App Links, native Home-Screen Widget, NFC NDEF tap-to-scan.
   android_details:
     locales:
       - en-US

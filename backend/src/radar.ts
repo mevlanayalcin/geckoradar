@@ -9,9 +9,9 @@ export const AAPLX_MINT = "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp";
 export const SPYX_MINT = "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W";
 export const MSTRX_MINT = "XsP7xzNPvEHS1m6qfanPUGjNmdnmsLKEoNAnHjdxxyZ";
 
-// Official Solana Mobile Seeker Genesis Token (SGT) mint authority / group addresses
-export const SGT_MINT_AUTHORITY = "GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te";
-export const SGT_GROUP_ADDRESS = "GT2zuHVaZQYZSyQMgJPLzvkmyztfyXg2NJunqFp4p3A4";
+// Official Solana Mobile Seeker Genesis Token (SGT) mainnet addresses (verified on-chain via Token-2022 metadataPointer)
+export const SGT_MINT_AUTHORITY = "GT2zuHVaZQYZSyQMgJPLzvkmyztfyXg2NJunqFp4p3A4";
+export const SGT_GROUP_ADDRESS = "GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te";
 
 export const COINGECKO_ATTRIBUTION = "Market & onchain data powered by CoinGecko API";
 
@@ -36,13 +36,22 @@ const SYMBOL_SHORTCUTS: Record<string, string> = {
 export interface ParsedScanInput {
   mint: string | null;
   query: string;
-  sourceKind: "RAW_MINT" | "SOLANA_PAY_QR" | "GECKORADAR_NFC" | "URL" | "SYMBOL" | "SEARCH";
+  sourceKind:
+    | "RAW_MINT"
+    | "SOLANA_PAY_QR"
+    | "GECKORADAR_NFC"
+    | "APP_LINK"
+    | "URL"
+    | "SYMBOL"
+    | "SEARCH"
+    | "UNSUPPORTED_SOLANA_PAY_TX_REQUEST"
+    | "UNSUPPORTED_TX_SIGNATURE";
 }
 
 /**
- * Extracts a Solana mint address from raw camera QR payloads, NFC NDEF URIs,
- * Android share-sheet URLs (DexScreener/Birdeye/Solscan/GeckoTerminal/Pump.fun),
- * or user-entered symbols/addresses.
+ * Extracts a Solana mint (or pool) address from raw camera QR payloads, NFC NDEF URIs,
+ * HTTPS App Links, Android share-sheet URLs (DexScreener/Birdeye/Solscan/GeckoTerminal/Pump.fun),
+ * or user-entered symbols/addresses. Rejects transaction signatures and Solana Pay tx-request URLs.
  */
 export function parseScanInput(raw: string): ParsedScanInput {
   const trimmed = (raw || "").trim();
@@ -53,41 +62,59 @@ export function parseScanInput(raw: string): ParsedScanInput {
     return { mint: SYMBOL_SHORTCUTS[upper], query: upper, sourceKind: "SYMBOL" };
   }
 
+  // Reject 64-90 char base58 transaction signatures (e.g. raw tx hash or Solscan /tx/<sig>)
+  if (/^[1-9A-HJ-NP-Za-km-z]{64,95}$/.test(trimmed) || /\/tx\/[1-9A-HJ-NP-Za-km-z]{64,95}/i.test(trimmed)) {
+    return { mint: null, query: trimmed, sourceKind: "UNSUPPORTED_TX_SIGNATURE" };
+  }
+
   if (BASE58_MINT_RE.test(trimmed)) {
     return { mint: trimmed, query: trimmed, sourceKind: "RAW_MINT" };
   }
 
   // geckoradar://token/<mint> or geckoradar://xray?mint=<mint>
   if (/^geckoradar:\/\//i.test(trimmed)) {
-    const queryMint = trimmed.match(/[?&]mint=([1-9A-HJ-NP-Za-km-z]{32,44})/i)?.[1];
+    const queryMint = trimmed.match(/[?&]mint=([1-9A-HJ-NP-Za-km-z]{32,44})(?:&|$)/i)?.[1];
     if (queryMint) return { mint: queryMint, query: queryMint, sourceKind: "GECKORADAR_NFC" };
-    const pathMint = trimmed.match(/token\/([1-9A-HJ-NP-Za-km-z]{32,44})/i)?.[1];
+    const pathMint = trimmed.match(/token\/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[/?#]|$)/i)?.[1];
     if (pathMint) return { mint: pathMint, query: pathMint, sourceKind: "GECKORADAR_NFC" };
   }
 
-  // Solana Pay QR: solana:<recipient>?amount=...&spl-token=<mint>
+  // Verified HTTPS App Link: https://radar-api.94-237-97-125.sslip.io/token/<mint>
+  const appLinkMint = trimmed.match(
+    /^https?:\/\/radar-api\.94-237-97-125\.sslip\.io\/token\/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[/?#]|$)/i
+  )?.[1];
+  if (appLinkMint) {
+    return { mint: appLinkMint, query: appLinkMint, sourceKind: "APP_LINK" };
+  }
+
+  // Solana Pay QR: distinguish transfer requests (solana:<recipient>) vs transaction requests (solana:https://...)
   if (/^solana:/i.test(trimmed)) {
-    const splToken = trimmed.match(/[?&]spl-token=([1-9A-HJ-NP-Za-km-z]{32,44})/i)?.[1];
+    if (/^solana:https?:/i.test(trimmed)) {
+      return { mint: null, query: trimmed, sourceKind: "UNSUPPORTED_SOLANA_PAY_TX_REQUEST" };
+    }
+    const splToken = trimmed.match(/[?&]spl-token=([1-9A-HJ-NP-Za-km-z]{32,44})(?:&|$)/i)?.[1];
     if (splToken) return { mint: splToken, query: splToken, sourceKind: "SOLANA_PAY_QR" };
-    // Native SOL Solana Pay URI
-    return { mint: SOL_MINT, query: "SOL", sourceKind: "SOLANA_PAY_QR" };
+    // Only treat as native SOL transfer request if the target after solana: is a valid base58 recipient pubkey
+    const recipient = trimmed.slice("solana:".length).split(/[?#]/)[0];
+    if (BASE58_MINT_RE.test(recipient)) {
+      return { mint: SOL_MINT, query: "SOL", sourceKind: "SOLANA_PAY_QR" };
+    }
+    return { mint: null, query: trimmed, sourceKind: "UNSUPPORTED_SOLANA_PAY_TX_REQUEST" };
   }
 
   // URLs from DexScreener, Birdeye, Solscan, GeckoTerminal, Jupiter, Pump.fun
   if (/^https?:\/\//i.test(trimmed)) {
-    const candidates = trimmed.match(BASE58_EMBEDDED_RE) || [];
-    // Prefer longer exact 43-44 char Solana pubkeys
-    const best = candidates.find((c) => c.length >= 43) || candidates[0] || null;
+    // Match exact path/query base58 segments (32-44 chars, never slicing 88-char tx hashes)
+    const segs = trimmed.split(/[^1-9A-HJ-NP-Za-km-z]+/).filter((s) => BASE58_MINT_RE.test(s));
+    const best = segs.find((c) => c.length >= 43) || segs[0] || null;
     if (best) return { mint: best, query: best, sourceKind: "URL" };
   }
 
-  // Free text shared from Telegram/X containing a pasted mint
-  const embedded = trimmed.match(BASE58_EMBEDDED_RE);
-  if (embedded) {
-    const best = embedded.find((c) => c.length >= 43) || embedded[0];
-    if (best && best.length >= 32) {
-      return { mint: best, query: best, sourceKind: "RAW_MINT" };
-    }
+  // Free text shared from Telegram/X containing a pasted mint (exact word boundaries)
+  const wordSegs = trimmed.split(/[^1-9A-HJ-NP-Za-km-z]+/).filter((s) => BASE58_MINT_RE.test(s));
+  const bestWord = wordSegs.find((c) => c.length >= 43) || wordSegs[0] || null;
+  if (bestWord) {
+    return { mint: bestWord, query: bestWord, sourceKind: "RAW_MINT" };
   }
 
   return { mint: null, query: trimmed, sourceKind: "SEARCH" };

@@ -258,21 +258,39 @@ data class WidgetSnapshot(
 )
 
 object ScanParser {
-    private val base58Regex = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
-    private val splTokenRegex = Regex("[?&]spl-token=([1-9A-HJ-NP-Za-km-z]{32,44})", RegexOption.IGNORE_CASE)
+    private val exactBase58MintRegex = Regex("^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+    private val txSignatureRegex = Regex("^[1-9A-HJ-NP-Za-km-z]{64,95}$")
+    private val txUrlRegex = Regex("/tx/[1-9A-HJ-NP-Za-km-z]{64,95}", RegexOption.IGNORE_CASE)
+    private val splTokenRegex = Regex("[?&]spl-token=([1-9A-HJ-NP-Za-km-z]{32,44})(?:&|$)", RegexOption.IGNORE_CASE)
     private val geckoTokenRegex = Regex("geckoradar://(?:token/|xray\\?mint=)([1-9A-HJ-NP-Za-km-z]{32,44})", RegexOption.IGNORE_CASE)
+    private val appLinkTokenRegex = Regex("^https?://[^/]+/token/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[/?#]|$)", RegexOption.IGNORE_CASE)
+    private val nonBase58SplitRegex = Regex("[^1-9A-HJ-NP-Za-km-z]+")
 
     fun extractTokenQuery(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
-        geckoTokenRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
-        if (trimmed.startsWith("solana:", ignoreCase = true)) {
-            splTokenRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
-            return SolanaMints.SOL
+        if (txSignatureRegex.matches(trimmed) || txUrlRegex.containsMatchIn(trimmed)) {
+            return trimmed
         }
-        val matches = base58Regex.findAll(trimmed).map { it.value }.toList()
-        if (matches.isNotEmpty()) {
-            return matches.firstOrNull { it.length >= 43 } ?: matches.first()
+        geckoTokenRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        appLinkTokenRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        if (trimmed.startsWith("solana:", ignoreCase = true)) {
+            if (trimmed.startsWith("solana:http://", ignoreCase = true) ||
+                trimmed.startsWith("solana:https://", ignoreCase = true)
+            ) {
+                // Solana Pay transaction-request URLs are not token mints; pass through so backend rejects clearly
+                return trimmed
+            }
+            splTokenRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+            val recipient = trimmed.substring("solana:".length).substringBefore('?').substringBefore('#')
+            if (exactBase58MintRegex.matches(recipient)) {
+                return SolanaMints.SOL
+            }
+            return trimmed
+        }
+        val segments = trimmed.split(nonBase58SplitRegex).filter { exactBase58MintRegex.matches(it) }
+        if (segments.isNotEmpty()) {
+            return segments.firstOrNull { it.length >= 43 } ?: segments.first()
         }
         return trimmed
     }
@@ -327,5 +345,11 @@ object Formatters {
             a >= 1.0 -> String.format(Locale.US, "%.3f", v)
             else -> String.format(Locale.US, "%.5f", v)
         }
+    }
+
+    fun authorityStatusLabel(revoked: Boolean?): String = when (revoked) {
+        true -> "Revoked ✓"
+        false -> "ACTIVE ⚠"
+        null -> "Unknown"
     }
 }

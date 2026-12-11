@@ -62,6 +62,7 @@ async function withMainnetRpc<T>(fn: (conn: Connection) => Promise<T>, timeoutMs
 }
 
 export interface OnChainMintAudit {
+  isValidSplMint: boolean;
   mintAuthorityRevoked: boolean | null;
   freezeAuthorityRevoked: boolean | null;
   decimals: number | null;
@@ -70,6 +71,43 @@ export interface OnChainMintAudit {
 
 const mintAuditCache = new Map<string, { expiresAt: number; data: OnChainMintAudit }>();
 const walletCache = new Map<string, { expiresAt: number; data: SeekerWalletOnChain }>();
+
+export function parseMintAccountInfo(acctInfo: {
+  value?: { owner?: { toBase58(): string } | string; data?: unknown } | null;
+} | null): {
+  isValidSplMint: boolean;
+  mintAuthorityRevoked: boolean | null;
+  freezeAuthorityRevoked: boolean | null;
+  decimals: number | null;
+  supplyUi: number;
+} {
+  let isValidSplMint = false;
+  let mintAuthorityRevoked: boolean | null = null;
+  let freezeAuthorityRevoked: boolean | null = null;
+  let decimals: number | null = null;
+  let supplyUi = 0;
+
+  const rawOwner = acctInfo?.value?.owner;
+  const ownerStr = typeof rawOwner === "string" ? rawOwner : rawOwner?.toBase58?.() ?? "";
+  const isTokenProgramOwner =
+    ownerStr === TOKEN_PROGRAM_ID.toBase58() || ownerStr === TOKEN_2022_PROGRAM_ID.toBase58();
+  const parsedData = acctInfo?.value?.data;
+  if (isTokenProgramOwner && parsedData && typeof parsedData === "object" && "parsed" in parsedData) {
+    const parsedObj = (parsedData as { parsed?: { type?: string; info?: Record<string, unknown> } }).parsed;
+    if (parsedObj?.type === "mint" && parsedObj.info) {
+      isValidSplMint = true;
+      const info = parsedObj.info;
+      // Distinguish explicit null (revoked) from absent/unrecognized field (null = unknown)
+      mintAuthorityRevoked = "mintAuthority" in info ? info.mintAuthority === null : null;
+      freezeAuthorityRevoked = "freezeAuthority" in info ? info.freezeAuthority === null : null;
+      decimals = typeof info.decimals === "number" ? info.decimals : null;
+      if (typeof info.supply === "string" && decimals !== null) {
+        supplyUi = Number(info.supply) / Math.pow(10, decimals);
+      }
+    }
+  }
+  return { isValidSplMint, mintAuthorityRevoked, freezeAuthorityRevoked, decimals, supplyUi };
+}
 
 export async function inspectSolanaMintOnChain(
   mintAddress: string,
@@ -86,27 +124,11 @@ export async function inspectSolanaMintOnChain(
   try {
     const mintPk = new PublicKey(mintAddress);
     const acctInfo = await withMainnetRpc((conn) => conn.getParsedAccountInfo(mintPk), 3_500).catch(() => null);
-
-    let mintAuthorityRevoked: boolean | null = null;
-    let freezeAuthorityRevoked: boolean | null = null;
-    let decimals: number | null = null;
-    let supplyUi = 0;
-
-    const parsedData = acctInfo?.value?.data;
-    if (parsedData && typeof parsedData === "object" && "parsed" in parsedData) {
-      const info = (parsedData as { parsed?: { info?: Record<string, unknown> } }).parsed?.info;
-      if (info) {
-        mintAuthorityRevoked = info.mintAuthority === null || info.mintAuthority === undefined;
-        freezeAuthorityRevoked = info.freezeAuthority === null || info.freezeAuthority === undefined;
-        decimals = typeof info.decimals === "number" ? info.decimals : null;
-        if (typeof info.supply === "string" && decimals !== null) {
-          supplyUi = Number(info.supply) / Math.pow(10, decimals);
-        }
-      }
-    }
+    const { isValidSplMint, mintAuthorityRevoked, freezeAuthorityRevoked, decimals, supplyUi } =
+      parseMintAccountInfo(acctInfo);
 
     let top10HolderPct: number | null = null;
-    if (!skipLargest && supplyUi > 0) {
+    if (isValidSplMint && !skipLargest && supplyUi > 0) {
       const largest = await withMainnetRpc((conn) => conn.getTokenLargestAccounts(mintPk), 3_500).catch(() => null);
       if (largest?.value?.length) {
         const top10Sum = largest.value
@@ -117,17 +139,19 @@ export async function inspectSolanaMintOnChain(
     }
 
     const result: OnChainMintAudit = {
+      isValidSplMint,
       mintAuthorityRevoked,
       freezeAuthorityRevoked,
       decimals,
       top10HolderPct,
     };
-    if (mintAuthorityRevoked !== null || freezeAuthorityRevoked !== null) {
+    if (isValidSplMint) {
       mintAuditCache.set(cacheKey, { expiresAt: now + 300_000, data: result });
     }
     return result;
   } catch {
     return {
+      isValidSplMint: false,
       mintAuthorityRevoked: null,
       freezeAuthorityRevoked: null,
       decimals: null,
@@ -176,7 +200,7 @@ export async function inspectSeekerWalletOnChain(address: string): Promise<Seeke
       }
     }
 
-    // Check Token-2022 NFTs (amount === "1", decimals === 0) for official Seeker Genesis Token (SGT) authority/group
+    // Check Token-2022 NFTs (amount === "1", decimals === 0) for official Seeker Genesis Token (SGT) authority + group
     const nftMints: string[] = [];
     for (const acc of t22Accounts.value) {
       const info = acc.account.data.parsed?.info as
@@ -193,8 +217,27 @@ export async function inspectSeekerWalletOnChain(address: string): Promise<Seeke
       if (parsedMints?.value) {
         for (let i = 0; i < parsedMints.value.length; i++) {
           const item = parsedMints.value[i];
-          const rawJson = JSON.stringify(item?.data ?? "");
-          if (rawJson.includes(SGT_MINT_AUTHORITY) || rawJson.includes(SGT_GROUP_ADDRESS)) {
+          const parsedInfo = (
+            item?.data as {
+              parsed?: {
+                type?: string;
+                info?: {
+                  mintAuthority?: string | null;
+                  extensions?: Array<{ extension?: string; state?: Record<string, unknown> }>;
+                };
+              };
+            }
+          )?.parsed?.info;
+          if (!parsedInfo) continue;
+          const exts = Array.isArray(parsedInfo.extensions) ? parsedInfo.extensions : [];
+          const hasSgtMintAuthority = parsedInfo.mintAuthority === SGT_MINT_AUTHORITY;
+          const hasSgtGroupMember = exts.some(
+            (e) => e.extension === "tokenGroupMember" && e.state?.group === SGT_GROUP_ADDRESS
+          );
+          const hasSgtMetaPointer = exts.some(
+            (e) => e.extension === "metadataPointer" && e.state?.authority === SGT_MINT_AUTHORITY
+          );
+          if (hasSgtMintAuthority && (hasSgtGroupMember || hasSgtMetaPointer)) {
             hasSeekerGenesisToken = true;
             sgtMintDetected = nftMints[i];
             break;

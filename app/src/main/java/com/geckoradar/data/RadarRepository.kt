@@ -26,7 +26,7 @@ class RadarRepository(context: Context) {
         }.apply()
     }
 
-    fun getSelectedCluster(): String = prefs.getString(KEY_CLUSTER, "solana:devnet") ?: "solana:devnet"
+    fun getSelectedCluster(): String = prefs.getString(KEY_CLUSTER, "solana:mainnet") ?: "solana:mainnet"
 
     fun saveSelectedCluster(cluster: String) {
         prefs.edit().putString(KEY_CLUSTER, cluster).apply()
@@ -34,8 +34,14 @@ class RadarRepository(context: Context) {
 
     fun getAlertRules(): List<AlertRule> {
         val stored = AlertRule.listFromJson(prefs.getString(KEY_ALERT_RULES, null))
-        if (stored.isNotEmpty()) return stored
-        // Seed 2 realistic Seeker watch rules on first launch so judges can test immediately
+        if (prefs.getBoolean(KEY_RULES_SEEDED, false)) {
+            return stored
+        }
+        if (stored.isNotEmpty()) {
+            prefs.edit().putBoolean(KEY_RULES_SEEDED, true).apply()
+            return stored
+        }
+        // Seed 2 realistic Seeker watch rules once on first launch; deleting all rules stays empty across restarts
         val defaults = listOf(
             AlertRule(
                 id = "seed-skr-breakout",
@@ -57,7 +63,10 @@ class RadarRepository(context: Context) {
     }
 
     fun saveAlertRules(rules: List<AlertRule>) {
-        prefs.edit().putString(KEY_ALERT_RULES, AlertRule.listToJson(rules)).apply()
+        prefs.edit()
+            .putString(KEY_ALERT_RULES, AlertRule.listToJson(rules))
+            .putBoolean(KEY_RULES_SEEDED, true)
+            .apply()
     }
 
     fun getReceipts(): List<SignedReceipt> =
@@ -343,6 +352,7 @@ class RadarRepository(context: Context) {
         private const val KEY_WALLET_ADDRESS = "wallet_address"
         private const val KEY_CLUSTER = "selected_cluster"
         private const val KEY_ALERT_RULES = "alert_rules"
+        private const val KEY_RULES_SEEDED = "alert_rules_seeded"
         private const val KEY_RECEIPTS = "signed_receipts"
     }
 }

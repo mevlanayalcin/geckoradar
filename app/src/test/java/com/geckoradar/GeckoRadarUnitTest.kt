@@ -32,6 +32,16 @@ class GeckoRadarUnitTest {
             SolanaMints.JUP,
             ScanParser.extractTokenQuery("Check out https://solscan.io/token/${SolanaMints.JUP} now")
         )
+        assertEquals(
+            SolanaMints.BONK,
+            ScanParser.extractTokenQuery("https://radar-api.94-237-97-125.sslip.io/token/${SolanaMints.BONK}")
+        )
+        // Must NOT misclassify Solana Pay tx-request URLs as native SOL
+        val txReq = "solana:https://clearpay.94-237-97-125.sslip.io/api/actions/pay"
+        assertEquals(txReq, ScanParser.extractTokenQuery(txReq))
+        // Must NOT slice 88-char Solscan tx signatures into fake 44-char mints
+        val txUrl = "https://solscan.io/tx/5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+        assertEquals(txUrl, ScanParser.extractTokenQuery(txUrl))
     }
 
     @Test
@@ -65,5 +75,13 @@ class GeckoRadarUnitTest {
     fun buildConfig_usesHttpsProxyAndContainsNoCoinGeckoApiKey() {
         assertTrue(BuildConfig.RADAR_API_BASE.startsWith("https://"))
         assertFalse(BuildConfig.RADAR_API_BASE.contains("CG-"))
+    }
+
+    @Test
+    fun authorityStatusLabel_neverDisplaysRevokedForUnknownNullAuthority() {
+        assertEquals("Unknown", Formatters.authorityStatusLabel(null))
+        assertFalse(Formatters.authorityStatusLabel(null).contains("Revoked", ignoreCase = true))
+        assertEquals("ACTIVE ⚠", Formatters.authorityStatusLabel(false))
+        assertEquals("Revoked ✓", Formatters.authorityStatusLabel(true))
     }
 }

@@ -25,6 +25,7 @@ import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solanamobile.seekerconnect.android.MwaSeekerLink
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,7 +45,7 @@ enum class RadarTab(val label: String) {
 
 data class GeckoRadarUiState(
     val selectedTab: RadarTab = RadarTab.RADAR,
-    val cluster: String = "solana:devnet",
+    val cluster: String = "solana:mainnet",
     val address: String? = null,
     val walletBusy: Boolean = false,
     val statusBanner: String? = null,
@@ -73,6 +74,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val initialCluster = repo.getSelectedCluster()
 
     private var seekerConnect = createSeekerConnect(application, initialCluster)
+    private var authObserverJob: Job? = null
+    private var walletSyncJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         GeckoRadarUiState(
@@ -84,15 +87,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<GeckoRadarUiState> = _uiState.asStateFlow()
 
     init {
-        attachAuthorizationObserver()
+        attachAuthorizationObserver(initialCluster)
         viewModelScope.launch { seekerConnect.restore() }
-        SentinelNotifications.scheduleBackgroundSentinel(application, 15L)
+        syncSentinelSchedule()
         refreshRadar()
         inspectToken(SolanaMints.SKR, source = "Launch Preset")
     }
 
-    private fun createSeekerConnect(app: Application, cluster: String): SeekerConnect<ComponentActivity> =
-        SeekerConnect(
+    private fun createSeekerConnect(app: Application, cluster: String): SeekerConnect<ComponentActivity> {
+        val safeClusterKey = cluster.replace(":", "_").replace(Regex("[^a-zA-Z0-9_]"), "")
+        return SeekerConnect(
             SeekerConnectConfig(
                 identity = DappIdentity(
                     name = "GeckoRadar",
@@ -102,13 +106,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 chain = cluster,
             ),
             MwaSeekerLink(app),
-            SharedPreferencesAuthorizationCache(app),
+            SharedPreferencesAuthorizationCache(app, "seeker_auth_$safeClusterKey"),
             dialogs,
         )
+    }
 
-    private fun attachAuthorizationObserver() {
-        seekerConnect.authorization
+    private fun attachAuthorizationObserver(expectedCluster: String) {
+        authObserverJob?.cancel()
+        authObserverJob = seekerConnect.authorization
             .onEach { authorization ->
+                if (_uiState.value.cluster != expectedCluster) return@onEach
                 val addr = authorization?.accounts?.firstOrNull()?.address
                 _uiState.update { it.copy(address = addr) }
                 repo.saveAddress(addr)
@@ -116,10 +123,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!addr.isNullOrBlank()) {
                     refreshWalletOverview(addr)
                 } else {
-                    _uiState.update { it.copy(walletOverview = null) }
+                    walletSyncJob?.cancel()
+                    _uiState.update { it.copy(walletOverview = null, walletLoading = false) }
+                    syncSentinelSchedule()
                 }
             }
             .launchIn(viewModelScope)
+    }
+
+    private fun syncSentinelSchedule() {
+        val rules = _uiState.value.alertRules
+        if (rules.isEmpty()) {
+            SentinelNotifications.cancelBackgroundSentinel(getApplication())
+            return
+        }
+        val isPro = _uiState.value.walletOverview?.seekerStatus?.tier == "SEEKER_PRO"
+        val intervalMinutes = if (isPro) 15L else 30L
+        SentinelNotifications.scheduleBackgroundSentinel(getApplication(), intervalMinutes)
     }
 
     fun selectTab(tab: RadarTab) {
@@ -135,16 +155,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleCluster(targetCluster: String) {
-        if (targetCluster == _uiState.value.cluster) return
+        if (targetCluster == _uiState.value.cluster || _uiState.value.walletBusy) return
+        authObserverJob?.cancel()
+        walletSyncJob?.cancel()
         repo.saveSelectedCluster(targetCluster)
+        repo.saveAddress(null)
         seekerConnect = createSeekerConnect(getApplication(), targetCluster)
         _uiState.update {
             it.copy(
                 cluster = targetCluster,
-                statusBanner = "Switched cluster to $targetCluster — reconnect wallet if needed.",
+                address = null,
+                walletOverview = null,
+                walletLoading = false,
+                statusBanner = "Switched signing cluster to $targetCluster — reconnect wallet on this chain.",
             )
         }
-        attachAuthorizationObserver()
+        syncSentinelSchedule()
+        attachAuthorizationObserver(targetCluster)
         viewModelScope.launch { seekerConnect.restore() }
     }
 
@@ -217,15 +244,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshWalletOverview(address: String? = _uiState.value.address) {
         if (address.isNullOrBlank()) return
-        viewModelScope.launch {
+        val expectedCluster = _uiState.value.cluster
+        walletSyncJob?.cancel()
+        walletSyncJob = viewModelScope.launch {
             _uiState.update { it.copy(walletLoading = true) }
             try {
                 val overview = repo.fetchWalletOverview(address)
+                if (_uiState.value.cluster != expectedCluster || _uiState.value.address != address) return@launch
                 _uiState.update { it.copy(walletLoading = false, walletOverview = overview) }
-                if (overview.seekerStatus.tier == "SEEKER_PRO") {
-                    SentinelNotifications.scheduleBackgroundSentinel(getApplication(), 15L)
-                }
+                syncSentinelSchedule()
             } catch (e: Exception) {
+                if (_uiState.value.cluster != expectedCluster || _uiState.value.address != address) return@launch
                 _uiState.update {
                     it.copy(walletLoading = false, statusBanner = "Wallet sync note: ${e.message}")
                 }
@@ -250,9 +279,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signProofMessage(host: ComponentActivity, label: String) = host.lifecycleScope.launch {
         performWalletAction {
             val address = checkNotNull(_uiState.value.address) { "Connect wallet first" }
+            val signingCluster = _uiState.value.cluster
+            val activeConnector = seekerConnect
             val ts = Instant.now().toString()
-            val payload = "GeckoRadar|$label|wallet=$address|cluster=${_uiState.value.cluster}|ts=$ts"
-            val sigBytes = seekerConnect.signMessages(
+            val payload = "GeckoRadar|$label|wallet=$address|cluster=$signingCluster|ts=$ts"
+            val sigBytes = activeConnector.signMessages(
                 host,
                 listOf(address),
                 listOf(payload.encodeToByteArray()),
@@ -262,7 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SignedReceipt(
                     id = UUID.randomUUID().toString(),
                     kind = "MESSAGE_PROOF",
-                    cluster = _uiState.value.cluster,
+                    cluster = signingCluster,
                     summary = label,
                     signature = sigBase58,
                     timestampUtc = ts,
@@ -276,36 +307,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOnChainAttestation(host: ComponentActivity, report: XRayReport) = host.lifecycleScope.launch {
         performWalletAction {
             val address = checkNotNull(_uiState.value.address) { "Connect wallet first" }
+            val signingCluster = _uiState.value.cluster
+            val activeConnector = seekerConnect
             val ts = Instant.now().toString()
             val memo = "GeckoRadar|${report.symbol}|${report.verdict}:${report.score}|mint=${report.mint.take(12)}|ts=$ts"
             val txBase64 = repo.buildAttestationTx(
                 payer = address,
-                cluster = _uiState.value.cluster,
+                cluster = signingCluster,
                 memo = memo,
             )
             val unsignedBytes = Base64.decode(txBase64, Base64.DEFAULT)
 
-            val (sigBase58, modeLabel) = try {
-                val txSig = seekerConnect.signAndSendTransactions(host, listOf(unsignedBytes)).single()
-                Base58.encodeToString(txSig) to "ONCHAIN_ATTESTATION"
-            } catch (_: Exception) {
-                // Fallback to offline MWA signTransactions if wallet account has 0 SOL on Devnet/Mainnet
-                val signedTx = seekerConnect.signTransactions(host, listOf(unsignedBytes)).single()
-                Base58.encodeToString(signedTx.copyOfRange(1, minOf(65, signedTx.size))) to "SIGNED_TX_PROOF"
-            }
+            // Rejection or send failure is strictly terminal — never pop a surprise second wallet prompt.
+            // Users can explicitly retry on-chain memo or choose the separate gas-free "Sign Off-Chain Proof" button.
+            val txSig = activeConnector.signAndSendTransactions(host, listOf(unsignedBytes)).single()
+            val encoded = Base58.encodeToString(txSig)
 
             val updated = repo.appendReceipt(
                 SignedReceipt(
                     id = UUID.randomUUID().toString(),
-                    kind = modeLabel,
-                    cluster = _uiState.value.cluster,
+                    kind = "ONCHAIN_MEMO_SENT",
+                    cluster = signingCluster,
                     summary = "${report.symbol} ${report.verdict} (${report.score}/100)",
-                    signature = sigBase58,
+                    signature = encoded,
                     timestampUtc = ts,
                 )
             )
             _uiState.update { it.copy(receipts = updated) }
-            "$modeLabel recorded: ${sigBase58.take(12)}…"
+            "On-chain memo submitted on $signingCluster: ${encoded.take(12)}…"
         }
     }
 
@@ -331,15 +360,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 alertRules = next,
-                statusBanner = "Push Sentinel rule armed for ${symbol.uppercase()} ($condition $threshold).",
+                statusBanner = "Sentinel rule armed for ${symbol.uppercase()} ($condition $threshold).",
             )
         }
+        syncSentinelSchedule()
     }
 
     fun removeAlertRule(id: String) {
         val next = _uiState.value.alertRules.filterNot { it.id == id }
         repo.saveAlertRules(next)
         _uiState.update { it.copy(alertRules = next) }
+        syncSentinelSchedule()
     }
 
     fun runAlertCheckNow(postNotifications: Boolean = true) {

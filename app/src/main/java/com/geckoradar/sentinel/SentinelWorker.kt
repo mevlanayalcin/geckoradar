@@ -28,6 +28,8 @@ import java.util.concurrent.TimeUnit
 object SentinelNotifications {
     const val CHANNEL_ID = "geckoradar_sentinel_alerts"
     private const val WORK_NAME = "geckoradar_background_sentinel"
+    private const val COOLDOWN_PREFS = "geckoradar_sentinel_cooldowns"
+    private const val COOLDOWN_MS = 60L * 60L * 1000L // 60 minutes per rule to avoid alert spam
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -37,14 +39,14 @@ object SentinelNotifications {
                 "GeckoRadar Market & Rug Alerts",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Real-time Solana price breakout and liquidity-drop push alerts powered by CoinGecko API."
+                description = "Periodic WorkManager Solana price and liquidity alerts powered by CoinGecko API."
                 enableVibration(true)
             }
             manager.createNotificationChannel(channel)
         }
     }
 
-    fun scheduleBackgroundSentinel(context: Context, intervalMinutes: Long = 15L) {
+    fun scheduleBackgroundSentinel(context: Context, intervalMinutes: Long = 30L) {
         ensureChannel(context)
         val safeMinutes = intervalMinutes.coerceAtLeast(15L)
         val request = PeriodicWorkRequestBuilder<SentinelWorker>(safeMinutes, TimeUnit.MINUTES)
@@ -59,6 +61,18 @@ object SentinelNotifications {
             ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
+    }
+
+    fun cancelBackgroundSentinel(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+    }
+
+    fun shouldNotifyWithCooldown(context: Context, ruleId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(COOLDOWN_PREFS, Context.MODE_PRIVATE)
+        val lastFired = prefs.getLong(ruleId, 0L)
+        if (nowMs - lastFired < COOLDOWN_MS) return false
+        prefs.edit().putLong(ruleId, nowMs).apply()
+        return true
     }
 
     fun postAlertNotification(context: Context, eval: AlertEvaluation, notificationId: Int) {
@@ -88,7 +102,7 @@ object SentinelNotifications {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_radar)
             .setContentTitle(eval.title)
             .setContentText(eval.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(eval.body))
@@ -117,11 +131,13 @@ class SentinelWorker(
             evaluations
                 .filter { it.triggered }
                 .forEachIndexed { idx, eval ->
-                    SentinelNotifications.postAlertNotification(
-                        applicationContext,
-                        eval,
-                        notificationId = 4100 + idx,
-                    )
+                    if (SentinelNotifications.shouldNotifyWithCooldown(applicationContext, eval.id)) {
+                        SentinelNotifications.postAlertNotification(
+                            applicationContext,
+                            eval,
+                            notificationId = 4100 + idx,
+                        )
+                    }
                 }
             Result.success()
         } catch (_: Exception) {

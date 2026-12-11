@@ -36,7 +36,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,7 +95,7 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission()
                 ) { /* User choice respected */ }
 
-                LaunchedEffect(Unit) {
+                val requestNotifIfNeeded: () -> Unit = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val granted = ContextCompat.checkSelfPermission(
                             this@MainActivity,
@@ -189,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                     onInspect = { q -> viewModel.inspectToken(q) },
                                     onQrScanned = { raw -> viewModel.handleInboundScan(raw, "Camera QR") },
                                     onArmAlert = { report ->
+                                        requestNotifIfNeeded()
                                         val target = if (report.priceUsd > 0) report.priceUsd * 1.05 else 1.0
                                         viewModel.addAlertRule(report.mint, report.symbol, "ABOVE", target)
                                         viewModel.selectTab(RadarTab.SENTINEL)
@@ -196,16 +196,26 @@ class MainActivity : ComponentActivity() {
                                     onSignAttestation = { report ->
                                         viewModel.signOnChainAttestation(this@MainActivity, report)
                                     },
+                                    onSignOffchainProof = { report ->
+                                        viewModel.signProofMessage(
+                                            this@MainActivity,
+                                            "${report.symbol} ${report.verdict} (${report.score}/100)"
+                                        )
+                                    },
                                     onConnect = { viewModel.connect(this@MainActivity) },
                                 )
 
                                 RadarTab.SENTINEL -> SentinelScreen(
                                     state = state,
                                     onAddRule = { mint, sym, cond, thresh ->
+                                        requestNotifIfNeeded()
                                         viewModel.addAlertRule(mint, sym, cond, thresh)
                                     },
                                     onRemoveRule = { id -> viewModel.removeAlertRule(id) },
-                                    onRunCheckNow = { viewModel.runAlertCheckNow(postNotifications = true) },
+                                    onRunCheckNow = {
+                                        requestNotifIfNeeded()
+                                        viewModel.runAlertCheckNow(postNotifications = true)
+                                    },
                                     onInspectMint = { mint -> viewModel.openTokenInXRay(mint, "Sentinel Rule") },
                                 )
 

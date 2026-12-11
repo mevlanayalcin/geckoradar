@@ -141,9 +141,11 @@ function mapPoolSummary(p: PoolData) {
   };
 }
 
+let lastGoodRadar: Record<string, unknown> | null = null;
+
 async function handleRadar() {
   const featuredMints = [SOL_MINT, SKR_MINT, JUP_MINT, BONK_MINT, NVDAX_MINT, TSLAX_MINT, AAPLX_MINT, SPYX_MINT, MSTRX_MINT];
-  const [simpleSol, multiRes, trendingRes, newRes] = await Promise.all([
+  const [simpleRes, multiSettled, trendingSettled, newSettled] = await Promise.allSettled([
     cgGet<Record<string, { usd?: number; usd_24h_change?: number }>>(
       "/simple/price?ids=solana,jupiter-exchange-solana,bonk&vs_currencies=usd&include_24hr_change=true",
       20_000
@@ -161,6 +163,20 @@ async function handleRadar() {
       30_000
     ),
   ]);
+
+  const allFailed =
+    simpleRes.status === "rejected" &&
+    multiSettled.status === "rejected" &&
+    trendingSettled.status === "rejected" &&
+    newSettled.status === "rejected";
+  if (allFailed && lastGoodRadar) {
+    return { ...lastGoodRadar, staleFallback: true };
+  }
+
+  const simpleSol = simpleRes.status === "fulfilled" ? simpleRes.value : {};
+  const multiRes = multiSettled.status === "fulfilled" ? multiSettled.value : { data: [] as TokenMultiItem[] };
+  const trendingRes = trendingSettled.status === "fulfilled" ? trendingSettled.value : { data: [] as PoolData[] };
+  const newRes = newSettled.status === "fulfilled" ? newSettled.value : { data: [] as PoolData[] };
 
   const byMint = new Map<string, TokenMultiItem["attributes"]>();
   for (const item of multiRes.data || []) {
@@ -215,7 +231,7 @@ async function handleRadar() {
     })
     .slice(0, 8);
 
-  return {
+  const result = {
     updatedAtUtc: new Date().toISOString(),
     attribution: COINGECKO_ATTRIBUTION,
     endpointsUsed: [
@@ -243,12 +259,30 @@ async function handleRadar() {
     newLaunches,
     rwaStocks,
   };
+  if (result.sol.priceUsd > 0 && (trending.length > 0 || rwaStocks.length > 0)) {
+    lastGoodRadar = result;
+  }
+  return result;
 }
 
 const xrayResponseCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
 
 async function handleXRay(rawInput: string) {
   const parsed = parseScanInput(rawInput);
+  if (parsed.sourceKind === "UNSUPPORTED_SOLANA_PAY_TX_REQUEST") {
+    return {
+      ok: false,
+      error: "Solana Pay transaction-request URLs are not token mints. Scan a token mint, pool link, or SPL Solana Pay QR.",
+      parsed,
+    };
+  }
+  if (parsed.sourceKind === "UNSUPPORTED_TX_SIGNATURE") {
+    return {
+      ok: false,
+      error: "Input looks like a Solana transaction signature, not a token mint address.",
+      parsed,
+    };
+  }
   let mint = parsed.mint;
 
   if (!mint && parsed.query) {
@@ -268,13 +302,24 @@ async function handleXRay(rawInput: string) {
     };
   }
 
+  // If the scanned pubkey is a DEX pool address (e.g. DexScreener/GeckoTerminal URL), resolve its base_token mint cleanly
+  let onChainMeta = await inspectSolanaMintOnChain(mint, { skipLargestAccounts: true });
+  if (!onChainMeta.isValidSplMint && mint !== SOL_MINT) {
+    const poolLookup = await cgGet<{ data?: PoolData }>(`/onchain/networks/solana/pools/${mint}`, 45_000).catch(() => null);
+    const resolvedBaseMint = extractMintFromRelationship(poolLookup?.data?.relationships?.base_token?.data?.id);
+    if (resolvedBaseMint && resolvedBaseMint !== mint) {
+      mint = resolvedBaseMint;
+      onChainMeta = await inspectSolanaMintOnChain(mint, { skipLargestAccounts: true });
+    }
+  }
+
   const now = Date.now();
   const cachedXray = xrayResponseCache.get(mint);
   if (cachedXray && cachedXray.expiresAt > now) {
     return { ...cachedXray.data, sourceKind: parsed.sourceKind };
   }
 
-  const [infoRes, poolsRes, onChainMeta] = await Promise.all([
+  const [infoRes, poolsRes] = await Promise.all([
     cgGet<{
       data?: {
         attributes?: {
@@ -293,8 +338,15 @@ async function handleXRay(rawInput: string) {
       `/onchain/networks/solana/tokens/${mint}/pools?page=1`,
       25_000
     ).catch(() => ({ data: [] as PoolData[] })),
-    inspectSolanaMintOnChain(mint, { skipLargestAccounts: true }),
   ]);
+
+  if (!onChainMeta.isValidSplMint && !infoRes?.data && !(poolsRes?.data?.length)) {
+    return {
+      ok: false,
+      error: "Scanned address is not a recognized SPL Token mint or active Solana DEX pool.",
+      parsed,
+    };
+  }
 
   const infoAttr = infoRes?.data?.attributes;
   const cgTop10 = nullableNum(infoAttr?.holders?.distribution_percentage?.top_10);
@@ -545,14 +597,14 @@ async function handleWidget(address: string | null) {
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0B0F14"/><circle cx="32" cy="32" r="22" fill="none" stroke="#14F195" stroke-width="3" stroke-opacity="0.35"/><circle cx="32" cy="32" r="13" fill="none" stroke="#9945FF" stroke-width="3" stroke-opacity="0.65"/><circle cx="32" cy="32" r="5" fill="#14F195"/><path d="M32 32 L48 16" stroke="#14F195" stroke-width="3.5" stroke-linecap="round"/></svg>`;
 
 const APK_RELEASE_URL =
-  "https://github.com/mevlanayalcin/geckoradar/releases/download/v1.0.0/GeckoRadar-v1.0.0-release.apk";
+  "https://github.com/mevlanayalcin/geckoradar/releases/download/v1.1.0/GeckoRadar-v1.1.0-release.apk";
 const LOOM_DEMO_URL = "https://www.loom.com/share/1d9ba63a1369445a89d487154812ffb1";
 const GITHUB_REPO_URL = "https://github.com/mevlanayalcin/geckoradar";
 
 const QR_TARGETS: Record<string, { label: string; sub: string; payload: string }> = {
   install: {
-    label: "Install APK v1.0.0 on Seeker",
-    sub: "23.9 MB V2-signed · 0 leaked keys",
+    label: "Install APK v1.1.0 on Seeker",
+    sub: "V2-signed release · 0 leaked keys",
     payload: APK_RELEASE_URL,
   },
   skr: {
@@ -566,9 +618,9 @@ const QR_TARGETS: Record<string, { label: string; sub: string; payload: string }
     payload: NVDAX_MINT,
   },
   bonk: {
-    label: "Deep-Link BONK (NFC/URI)",
-    sub: "geckoradar://token/DezXAZ...pPB263",
-    payload: `geckoradar://token/${BONK_MINT}`,
+    label: "Verified HTTPS App Link -> BONK",
+    sub: "https://radar-api.../token/DezXAZ...pPB263",
+    payload: `https://radar-api.94-237-97-125.sslip.io/token/${BONK_MINT}`,
   },
 };
 
@@ -652,9 +704,10 @@ async function renderPortalHtml(): Promise<string> {
   </div>
 
   <div class="btns">
-    <a class="btn primary" href="${APK_RELEASE_URL}">Download Signed APK v1.0.0 (23.9 MB)</a>
+    <a class="btn primary" href="${APK_RELEASE_URL}">Download Signed APK v1.1.0</a>
     <a class="btn" href="${LOOM_DEMO_URL}" target="_blank" rel="noreferrer">Watch 71s Live Android 13 + Fake Wallet Demo</a>
     <a class="btn" href="${GITHUB_REPO_URL}" target="_blank" rel="noreferrer">Public GitHub Repo</a>
+    <a class="btn" href="/privacy">Privacy Policy</a>
     <a class="btn" href="/.well-known/assetlinks.json">/.well-known/assetlinks.json</a>
   </div>
 
@@ -668,9 +721,9 @@ async function renderPortalHtml(): Promise<string> {
   <h2>Test on a Solana Seeker Phone in 10 Seconds (Scan Off Screen)</h2>
   <div class="grid">
     <div class="card">
-      <div class="qr-title">1. Install APK on Seeker</div>
+      <div class="qr-title">1. Install APK v1.1.0 on Seeker</div>
       <div class="qr-box">${qrInstall}</div>
-      <div class="qr-sub">Scan with phone camera to download <code>GeckoRadar-v1.0.0-release.apk</code></div>
+      <div class="qr-sub">Scan with phone camera to download <code>GeckoRadar-v1.1.0-release.apk</code></div>
     </div>
     <div class="card">
       <div class="qr-title">2. CameraX QR -> $SKR</div>
@@ -683,9 +736,9 @@ async function renderPortalHtml(): Promise<string> {
       <div class="qr-sub">Tokenized stock liquidity, RPC authorities & 24h chart</div>
     </div>
     <div class="card">
-      <div class="qr-title">4. Deep-Link / NFC -> BONK</div>
+      <div class="qr-title">4. Verified App Link -> BONK</div>
       <div class="qr-box">${qrBonk}</div>
-      <div class="qr-sub"><code>geckoradar://token/DezXAZ...</code> Android intent URI</div>
+      <div class="qr-sub"><code>https://radar-api.../token/DezXAZ...</code> Android App Link</div>
     </div>
   </div>
 
@@ -735,6 +788,28 @@ runXray('${SKR_MINT}');
 </html>`;
 }
 
+const rateWindow = new Map<string, number[]>();
+function checkRateLimit(req: http.IncomingMessage, maxPerMin = 40): boolean {
+  const realIp = req.headers["x-real-ip"];
+  const rawFwd = req.headers["x-forwarded-for"];
+  const ip =
+    (Array.isArray(realIp) ? realIp[0] : realIp)?.trim() ||
+    (Array.isArray(rawFwd) ? rawFwd[0] : rawFwd)?.split(",").pop()?.trim() ||
+    req.socket.remoteAddress ||
+    "local";
+  const now = Date.now();
+  if (rateWindow.size > 500) {
+    for (const [k, v] of rateWindow) {
+      if (!v.some((ts) => now - ts < 60_000)) rateWindow.delete(k);
+    }
+  }
+  const hits = (rateWindow.get(ip) || []).filter((ts) => now - ts < 60_000);
+  if (hits.length >= maxPerMin) return false;
+  hits.push(now);
+  rateWindow.set(ip, hits);
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -745,6 +820,20 @@ const server = http.createServer(async (req, res) => {
         "Access-Control-Allow-Headers": "Content-Type",
       });
       res.end();
+      return;
+    }
+
+    if (reqUrl.pathname === "/privacy") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GeckoRadar Privacy Policy</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#080B10;color:#E6EDF3;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.6}a{color:#14F195}h1{font-size:24px}</style></head><body><h1>GeckoRadar Privacy Policy</h1><p>Effective date: December 2026</p><ul><li><strong>Zero private keys:</strong> GeckoRadar never requests, accesses, or transmits wallet private keys or seed phrases. Signing is delegated to Seeker Connect / Mobile Wallet Adapter.</li><li><strong>Local storage:</strong> Alert rules, cluster preference, and signed receipt summaries stay on-device in Android SharedPreferences (with Android cloud backup disabled).</li><li><strong>Network requests:</strong> Token lookups and wallet public-key balance checks are proxied through our server solely to query CoinGecko API and Solana RPC without exposing API credentials in the APK.</li><li><strong>Camera & NFC:</strong> Used strictly on-device to decode token QR codes and NDEF URIs when initiated by the user.</li></ul><p>Contact: mevlanayalcin@gmail.com · <a href="/">Back to GeckoRadar Portal</a></p></body></html>`);
+      return;
+    }
+
+    const tokenLinkMatch = reqUrl.pathname.match(/^\/token\/([1-9A-HJ-NP-Za-km-z]{32,44})$/);
+    if (tokenLinkMatch) {
+      const m = tokenLinkMatch[1];
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GeckoRadar Token X-Ray — ${m}</title><style>body{font-family:system-ui,sans-serif;background:#080B10;color:#E6EDF3;max-width:680px;margin:40px auto;padding:0 20px}a.btn{display:inline-block;background:#14F195;color:#04130C;font-weight:700;padding:10px 16px;border-radius:10px;text-decoration:none;margin-right:10px}pre{background:#101620;border:1px solid #1E2A38;border-radius:12px;padding:14px;overflow:auto;font-size:12px;color:#A8F5D0}</style></head><body><h1>GeckoRadar Token X-Ray</h1><p>Mint: <code>${m}</code></p><p><a class="btn" href="geckoradar://token/${m}">Open in GeckoRadar App</a><a class="btn" style="background:#161E2B;color:#E6EDF3" href="/">Judge QR Portal</a></p><pre id="out">Loading live CoinGecko + Solana RPC X-Ray...</pre><script>fetch('/api/xray?mint=${m}').then(r=>r.json()).then(d=>{document.getElementById('out').textContent=JSON.stringify(d,null,2)});</script></body></html>`);
       return;
     }
 
@@ -787,11 +876,12 @@ const server = http.createServer(async (req, res) => {
 
     if (reqUrl.pathname === "/api/health") {
       const ping = await cgGet<{ gecko_says?: string }>("/ping", 60_000).catch(() => null);
-      sendJson(res, 200, {
-        ok: true,
+      const coingeckoConnected = Boolean(ping?.gecko_says);
+      sendJson(res, coingeckoConnected ? 200 : 503, {
+        ok: coingeckoConnected,
         service: "geckoradar-backend",
-        version: "1.0.0",
-        coingeckoConnected: Boolean(ping?.gecko_says),
+        version: "1.1.0",
+        coingeckoConnected,
         attribution: COINGECKO_ATTRIBUTION,
         timestampUtc: new Date().toISOString(),
       });
@@ -804,6 +894,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (reqUrl.pathname === "/api/xray") {
+      if (!checkRateLimit(req, 40)) {
+        sendJson(res, 429, { ok: false, error: "Rate limit exceeded (40 X-Ray scans/min per IP)" });
+        return;
+      }
       const mintParam = reqUrl.searchParams.get("mint") || reqUrl.searchParams.get("q") || SKR_MINT;
       sendJson(res, 200, await handleXRay(mintParam));
       return;
@@ -826,6 +920,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (reqUrl.pathname === "/api/alerts/check" && req.method === "POST") {
+      if (!checkRateLimit(req, 30)) {
+        sendJson(res, 429, { ok: false, error: "Rate limit exceeded (30 alert checks/min per IP)" });
+        return;
+      }
       const body = await readJsonBody<{ rules?: AlertRuleInput[] }>(req);
       sendJson(res, 200, await handleAlertsCheck(body.rules || []));
       return;

@@ -296,6 +296,7 @@ fun XRayScreen(
     onQrScanned: (String) -> Unit,
     onArmAlert: (XRayReport) -> Unit,
     onSignAttestation: (XRayReport) -> Unit,
+    onSignOffchainProof: (XRayReport) -> Unit,
     onConnect: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -451,9 +452,13 @@ fun XRayScreen(
                     report = report,
                     walletConnected = state.address != null,
                     walletBusy = state.walletBusy,
+                    cluster = state.cluster,
                     onArmAlert = { onArmAlert(report) },
                     onSignAttestation = {
                         if (state.address != null) onSignAttestation(report) else onConnect()
+                    },
+                    onSignOffchainProof = {
+                        if (state.address != null) onSignOffchainProof(report) else onConnect()
                     },
                 )
             }
@@ -500,8 +505,10 @@ private fun XRayVerdictCard(
     report: XRayReport,
     walletConnected: Boolean,
     walletBusy: Boolean,
+    cluster: String,
     onArmAlert: () -> Unit,
     onSignAttestation: () -> Unit,
+    onSignOffchainProof: () -> Unit,
 ) {
     val verdictColor = verdictColor(report.verdict)
 
@@ -582,11 +589,7 @@ private fun XRayVerdictCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MiniMetric(
                     label = "Mint Auth",
-                    value = when (report.security.mintAuthorityRevoked) {
-                        true -> "Revoked ✓"
-                        false -> "ACTIVE ⚠"
-                        null -> "Unknown"
-                    },
+                    value = Formatters.authorityStatusLabel(report.security.mintAuthorityRevoked),
                     valueColor = when (report.security.mintAuthorityRevoked) {
                         true -> SolanaEmerald
                         false -> DangerCoral
@@ -596,11 +599,7 @@ private fun XRayVerdictCard(
                 )
                 MiniMetric(
                     label = "Freeze Auth",
-                    value = when (report.security.freezeAuthorityRevoked) {
-                        true -> "Revoked ✓"
-                        false -> "ACTIVE ⚠"
-                        null -> "Unknown"
-                    },
+                    value = Formatters.authorityStatusLabel(report.security.freezeAuthorityRevoked),
                     valueColor = when (report.security.freezeAuthorityRevoked) {
                         true -> SolanaEmerald
                         false -> DangerCoral
@@ -644,7 +643,7 @@ private fun XRayVerdictCard(
                 }
             }
 
-            // Phone Actions: Arm Push Sentinel + Sign On-Chain Attestation via Seeker Connect
+            // Phone Actions: Arm Alert + On-Chain Memo + Explicit Separate Gas-Free Proof
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onArmAlert,
@@ -664,9 +663,23 @@ private fun XRayVerdictCard(
                     Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (walletConnected) "Sign On-Chain" else "Connect & Sign",
+                        text = if (walletConnected) "Sign Memo" else "Connect & Sign",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
+                    )
+                }
+            }
+            if (walletConnected) {
+                OutlinedButton(
+                    onClick = onSignOffchainProof,
+                    enabled = !walletBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, ObsidianBorder),
+                ) {
+                    Text(
+                        text = "Sign Off-Chain Proof (Gas-Free · ${cluster.substringAfter(":")})",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
                     )
                 }
             }
@@ -814,8 +827,13 @@ fun SentinelScreen(
         item {
             val tier = state.walletOverview?.seekerStatus?.tier ?: "STANDARD"
             val maxRules = state.walletOverview?.seekerStatus?.maxAlertRules ?: 5
+            val cadenceLabel = when {
+                state.alertRules.isEmpty() -> "Paused (0 rules armed)"
+                tier == "SEEKER_PRO" -> "15m Seeker Pro polling"
+                else -> "30m Standard polling"
+            }
             Text(
-                text = "Active tier: $tier (${state.alertRules.size}/$maxRules rules · Android WorkManager periodic background sync). Powered by CoinGecko API.",
+                text = "Active tier: $tier (${state.alertRules.size}/$maxRules rules · $cadenceLabel via WorkManager · 60m cooldown). Powered by CoinGecko API.",
                 color = TextMuted,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 4.dp),
@@ -860,21 +878,28 @@ fun WalletSeekerScreen(
             )
         }
 
-        // Cluster selector (Devnet for Fake Wallet judges, Mainnet for real Seeker phones)
+        // Cluster selector (Mainnet default for real Seeker phones, Devnet toggle for Fake Wallet testing)
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("solana:devnet" to "Solana Devnet", "solana:mainnet" to "Solana Mainnet").forEach { (id, label) ->
-                    FilterChip(
-                        selected = state.cluster == id,
-                        onClick = { onToggleCluster(id) },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SolanaEmerald.copy(alpha = 0.16f),
-                            selectedLabelColor = SolanaEmerald,
-                            containerColor = ObsidianCard,
-                            labelColor = TextSecondary,
-                        ),
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Signing Network (Market X-Ray, SGT & \$SKR always read Solana Mainnet)",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("solana:mainnet" to "Solana Mainnet", "solana:devnet" to "Solana Devnet").forEach { (id, label) ->
+                        FilterChip(
+                            selected = state.cluster == id,
+                            onClick = { onToggleCluster(id) },
+                            label = { Text(label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SolanaEmerald.copy(alpha = 0.16f),
+                                selectedLabelColor = SolanaEmerald,
+                                containerColor = ObsidianCard,
+                                labelColor = TextSecondary,
+                            ),
+                        )
+                    }
                 }
             }
         }

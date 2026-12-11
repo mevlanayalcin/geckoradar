@@ -20,8 +20,8 @@ android {
         applicationId = "com.geckoradar"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         // Zero CoinGecko API key in APK — all requests flow through our dedicated server proxy
         buildConfigField("String", "RADAR_API_BASE", "\"https://radar-api.94-237-97-125.sslip.io\"")
@@ -45,8 +45,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (releaseKeystorePropsFile.exists()) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (releaseKeystorePropsFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

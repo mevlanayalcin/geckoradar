@@ -4,10 +4,13 @@ import {
   NVDAX_MINT,
   parseScanInput,
   scoreTokenXRay,
+  SGT_GROUP_ADDRESS,
+  SGT_MINT_AUTHORITY,
   SKR_MINT,
   SOL_MINT,
   USDC_MINT,
 } from "../src/radar.js";
+import { parseMintAccountInfo } from "../src/solana.js";
 
 describe("GeckoRadar Scan Parser (Camera QR / NFC / Share Sheet)", () => {
   it("extracts raw Solana mint addresses cleanly", () => {
@@ -41,6 +44,27 @@ describe("GeckoRadar Scan Parser (Camera QR / NFC / Share Sheet)", () => {
   it("resolves ticker shortcuts like $SKR and NVDAx", () => {
     expect(parseScanInput("$SKR").mint).toBe(SKR_MINT);
     expect(parseScanInput("NVDAx").mint).toBe(NVDAX_MINT);
+  });
+
+  it("parses verified HTTPS App Links and rejects Solana Pay tx-requests and tx signatures", () => {
+    const appLink = parseScanInput(`https://radar-api.94-237-97-125.sslip.io/token/${BONK_MINT_TEST}`);
+    expect(appLink.mint).toBe(BONK_MINT_TEST);
+    expect(appLink.sourceKind).toBe("APP_LINK");
+
+    const txReq = parseScanInput("solana:https://clearpay.94-237-97-125.sslip.io/api/actions/pay");
+    expect(txReq.mint).toBeNull();
+    expect(txReq.sourceKind).toBe("UNSUPPORTED_SOLANA_PAY_TX_REQUEST");
+
+    const txSig = parseScanInput(
+      "https://solscan.io/tx/5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+    );
+    expect(txSig.mint).toBeNull();
+    expect(txSig.sourceKind).toBe("UNSUPPORTED_TX_SIGNATURE");
+  });
+
+  it("uses verified mainnet Solana Mobile SGT mint authority and Token-2022 group constants", () => {
+    expect(SGT_MINT_AUTHORITY).toBe("GT2zuHVaZQYZSyQMgJPLzvkmyztfyXg2NJunqFp4p3A4");
+    expect(SGT_GROUP_ADDRESS).toBe("GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te");
   });
 });
 
@@ -100,6 +124,57 @@ describe("GeckoRadar Background Push Sentinel Evaluator", () => {
     expect(evals[1].triggered).toBe(false);
     expect(evals[2].triggered).toBe(true);
     expect(evals[2].title).toContain("Liquidity alert");
+  });
+});
+
+describe("Strict SPL Mint Authority Verification (Never False-Revoked)", () => {
+  const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+  const SYSTEM_PROGRAM = "11111111111111111111111111111111";
+
+  it("marks explicit null authorities on a valid SPL mint as revoked=true", () => {
+    const res = parseMintAccountInfo({
+      value: {
+        owner: TOKEN_PROGRAM,
+        data: { parsed: { type: "mint", info: { mintAuthority: null, freezeAuthority: null, decimals: 6, supply: "1000000" } } },
+      },
+    });
+    expect(res.isValidSplMint).toBe(true);
+    expect(res.mintAuthorityRevoked).toBe(true);
+    expect(res.freezeAuthorityRevoked).toBe(true);
+  });
+
+  it("keeps missing authority fields as null (unknown), NEVER revoked=true", () => {
+    const res = parseMintAccountInfo({
+      value: {
+        owner: TOKEN_PROGRAM,
+        data: { parsed: { type: "mint", info: { decimals: 9, supply: "1000000" } } },
+      },
+    });
+    expect(res.isValidSplMint).toBe(true);
+    expect(res.mintAuthorityRevoked).toBeNull();
+    expect(res.freezeAuthorityRevoked).toBeNull();
+  });
+
+  it("rejects SPL token accounts (parsed.type='account') and non-Token owners as non-mints with null authorities", () => {
+    const tokenAccount = parseMintAccountInfo({
+      value: {
+        owner: TOKEN_PROGRAM,
+        data: { parsed: { type: "account", info: { mint: SKR_MINT, owner: "2AQdpHJ2JpcEgPiATUXjQxA8QmafFegfQwSLWSprPicM" } } },
+      },
+    });
+    expect(tokenAccount.isValidSplMint).toBe(false);
+    expect(tokenAccount.mintAuthorityRevoked).toBeNull();
+    expect(tokenAccount.freezeAuthorityRevoked).toBeNull();
+
+    const sysAccount = parseMintAccountInfo({
+      value: {
+        owner: SYSTEM_PROGRAM,
+        data: { parsed: { type: "mint", info: { mintAuthority: null, freezeAuthority: null } } },
+      },
+    });
+    expect(sysAccount.isValidSplMint).toBe(false);
+    expect(sysAccount.mintAuthorityRevoked).toBeNull();
+    expect(sysAccount.freezeAuthorityRevoked).toBeNull();
   });
 });
 
